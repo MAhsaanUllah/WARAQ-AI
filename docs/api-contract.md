@@ -134,7 +134,7 @@
 ```
 
 **Behavior:**
-- Runs Stages 3–5: hybrid retrieval → rerank → grounded generation.
+- Runs Stages 3–5: hybrid retrieval (RRF) → grounded generation.
 - `sources[]` is the citation contract — **every** claim in `answer` must trace to a source here.
 - `bbox` is optional `null` when coordinates are unavailable; `page` is always present.
 - `sources[]` sorted by `score` descending; **this is the citation order** the LLM must reference (`[1]`, `[2]`, ...).
