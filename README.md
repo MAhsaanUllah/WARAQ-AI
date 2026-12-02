@@ -37,18 +37,20 @@ Most RAG implementations fail in production: **hallucinated answers, poor recall
 |---|---|
 | 🎯 **Verifiable answers** | Every answer carries real page numbers + PDF coordinates — no hallucinated sources |
 | 🔍 **Hybrid retrieval** | Dense embeddings + sparse BM25 fused with Reciprocal Rank Fusion (RRF) |
-| 🎯 **Reranking precision** | Cross-encoder reranks 25 candidates → top-5 high-precision context chunks |
+| 🎯 **Fused ranking** | Reciprocal Rank Fusion merges dense and keyword results; the top 5 chunks go to the model |
 | 🔐 **Multi-tenant SaaS** | Clerk JWT Auth — Strict isolation so users only see their own documents |
-| 🛡️ **Zero Egress & Fast** | Embeddings run locally via FastEmbed ONNX (No PyTorch overhead) |
+| 🛡️ **Local embeddings** | Embeddings run locally via FastEmbed ONNX (no embedding API calls, no PyTorch overhead) |
 | 🔑 **Stateless BYOK** | Bring Your Own Key architecture (DeepSeek/Gemini/OpenAI) using local browser storage (Zero API keys stored on backend) |
 
 ---
 
 ## The 5-Stage Pipeline
 
-<p align="center">
-  <img src="assets/PIPELINE.png" alt="Waraq AI 5-Stage Pipeline" width="100%"/>
-</p>
+1. Smart parsing and chunking: PyMuPDF, page-safe chunks with page number, bounding box and chunk hash.
+2. Hybrid indexing: dense bge-small-en-v1.5 plus sparse BM25 in one Qdrant collection.
+3. Hybrid retrieval: dense and sparse queries, top 25 fused with Reciprocal Rank Fusion.
+4. Top-5 selection: the top 5 chunks of the RRF result go to generation. A cross-encoder reranker is planned but not enabled.
+5. Grounded generation: LiteLLM (bring your own key), Markdown answer with real page badges.
 
 ---
 
@@ -57,7 +59,7 @@ Most RAG implementations fail in production: **hallucinated answers, poor recall
 ### Core RAG
 - **Page-boundary-safe chunking** — a chunk never spans two pages, so every citation maps to exactly one page
 - **Hybrid search** — dense (bge-small-en-v1.5, 384-d) + sparse (BM25) in one Qdrant collection, fused server-side with RRF
-- **Memory-Optimized Reranking** — optimized to bypass heavy cross-encoders (FlashRank) ensuring 100% stability on free-tier platforms (e.g. Render 512MB limit)
+- **Memory-optimized ranking** — results are ranked with Reciprocal Rank Fusion only; a cross-encoder reranker (FlashRank) was left out to stay within the Render 512MB free-tier limit.
 - **Auto-Healing Indices** — backend forcefully ensures payload indices exist on startup to prevent `doc_id` Qdrant errors.
 - **Deterministic citations** — `page_number` + bounding-box coordinates on every source
 
@@ -81,7 +83,7 @@ Most RAG implementations fail in production: **hallucinated answers, poor recall
 | API | FastAPI + Pydantic v2, async throughout |
 | Vector DB | Qdrant — named dense + sparse vectors |
 | Embeddings | FastEmbed local — `BAAI/bge-small-en-v1.5` (384-d) + BM25 (sparse) |
-| Reranking | Built-in RRF sorting (Optimized for low-memory environments) |
+| Ranking | Reciprocal Rank Fusion (RRF); no cross-encoder on the free tier |
 | LLM | LiteLLM — **BYOK**: deepseek / gemini / openai / anthropic / openrouter (`openrouter/auto`) |
 | Auth | Clerk (multi-tenant JWT) |
 | Frontend | React 19 + Vite |
@@ -150,7 +152,7 @@ The API is **frozen** in [`docs/api-contract.md`](docs/api-contract.md):
 |---|---|---|
 | `/api/upload-doc(s)` | POST | Ingest PDF(s), tagged with the user's `user_id` (Limits enforced) |
 | `/api/documents` | GET | List the current user's indexed documents |
-| `/api/query` | POST | Hybrid search → rerank → grounded answer + `sources[]` |
+| `/api/query` | POST | Hybrid search (RRF) → grounded answer + `sources[]` |
 | `/api/stream-query` | GET (SSE) | Streaming answer: `status` → `answer_delta` → `done`. Requires BYOK params (`llm_provider`, `llm_api_key`) |
 | `/health` | GET | Liveness + Qdrant connectivity |
 
@@ -177,7 +179,7 @@ waraq-ai/
 │   ├── api/routes/rag.py      # all API endpoints
 │   ├── core/                  # config, logging, qdrant client, clerk auth
 │   ├── models/                # Pydantic v2 schemas
-│   └── services/              # ingestion, indexing, retrieval, reranking, generation, websearch
+│   └── services/              # ingestion, indexing, retrieval, reranking (pass-through), generation, websearch
 ├── frontend/                  # React + Vite
 ├── docs/                      # architecture, contract, deployment
 ├── tests/                     # 55 tests (unit + integration)
@@ -192,7 +194,7 @@ waraq-ai/
 While the current architecture implements robust baseline security (Stateless BYOK, JWT Auth, Quota limits), the following enterprise-grade hardening steps are planned for future scale:
 - **API Key Security (XSS Prevention):** Transition from `localStorage` BYOK to backend AES-256 encrypted storage or HTTP-only secure cookies.
 - **LLM Prompt Injection (Data Poisoning):** Integrate LlamaGuard or NeMo Guardrails to detect and block malicious instructions hidden in uploaded PDFs.
-- **API Rate Limiting (DDoS Protection):** Implement `slowapi` (Redis-based) rate limiting on the `/api/query` endpoint (e.g., 10 queries per minute per user) to protect server compute resources.
+- **API Rate Limiting (DDoS Protection):** slowapi rate limiting is already in place. Planned: per-user limits backed by Redis (for example 10 queries per minute) to protect server compute.
 - **Malicious File Processing (Zip/PDF Bombs):** Offload PyMuPDF extraction to isolated Serverless functions (AWS Lambda) to prevent memory exhaustion attacks on the main API server.
 
 ---
@@ -202,7 +204,8 @@ While the current architecture implements robust baseline security (Stateless BY
 - [x] **M1** Project scaffold + sync architecture
 - [x] **M2** Ingestion engine (pymupdf, page-safe chunking)
 - [x] **M3** Hybrid indexing (dense + sparse → Qdrant)
-- [x] **M4** Hybrid retrieval (RRF) + reranking
+- [x] **M4** Hybrid retrieval (RRF)
+- [ ] Cross-encoder reranking (planned, needs more memory than the free tier)
 - [x] **M5** FastAPI endpoints (upload / query / SSE)
 - [x] **M6** React frontend
 - [x] **M7** Notebook/Resources scoped chat (backend done)
